@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 import shlex
 
@@ -56,6 +57,48 @@ class ClabManager:
         out = stdout.read().decode()
         err = stderr.read().decode()
         return exit_code, out, err
+
+    def read_text_file(self, remote_path: str, max_bytes: int = 512_000) -> str | None:
+        """Read a UTF-8 file from the lab host. Returns None if it does not exist."""
+        if (
+            not remote_path
+            or not remote_path.startswith("/")
+            or ".." in remote_path.split("/")
+        ):
+            raise ValueError("invalid remote path")
+
+        if os.path.isfile(remote_path):
+            with open(remote_path, encoding="utf-8") as handle:
+                data = handle.read(max_bytes + 1)
+            if len(data.encode("utf-8")) > max_bytes:
+                raise ValueError("file too large")
+            return data
+
+        if settings.mock_containers:
+            return None
+
+        client = self._connect()
+        try:
+            sftp = client.open_sftp()
+            try:
+                try:
+                    info = sftp.stat(remote_path)
+                except OSError:
+                    return None
+                if info.st_size is not None and info.st_size > max_bytes:
+                    raise ValueError("file too large")
+                with sftp.open(remote_path, "rb") as handle:
+                    raw = handle.read(max_bytes + 1)
+            finally:
+                sftp.close()
+        finally:
+            client.close()
+
+        if not isinstance(raw, (bytes, bytearray)):
+            return str(raw)
+        if len(raw) > max_bytes:
+            raise ValueError("file too large")
+        return raw.decode("utf-8")
 
     def _env_prefix(self, user_id: str, ttl_seconds: int) -> str:
         return f"USER_ID={shlex.quote(user_id)} TTL={int(ttl_seconds)}"
