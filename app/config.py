@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     mongodb_tunnel_port: int = 27019
     # Lifetime of a per-user containerlab instance
     lab_ttl_seconds: int = 1800
+    # Background sweeper interval. 0 disables the in-process loop.
+    lab_ttl_sweep_seconds: int = 1800
 
 
 settings = Settings()

@@ -67,6 +67,8 @@ topology_file: rutas_estaticas.clab.yml
 | `MONGODB_SSH_TUNNEL` | `true` | Tunnel Mongo over SSH (needed from your laptop) |
 | `DOCKER_NETWORK` | `ipv6beready-fe_lab-net` | Docker network for local container labs |
 | `CORS_ORIGINS` | `["http://localhost:3000"]` | Allowed frontend origins |
+| `LAB_TTL_SECONDS` | `1800` | Instance lifetime before containers are destroyed |
+| `LAB_TTL_SWEEP_SECONDS` | `1800` | How often the API looks for expired instances (30 min). `0` disables. Or cron: `python -m app.jobs.expire_instances` |
 
 ## Deploy
 

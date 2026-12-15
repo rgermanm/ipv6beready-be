@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from bson import ObjectId
 from bson.errors import InvalidId
 from pymongo.collection import Collection
@@ -68,6 +70,27 @@ def get_active_instance(user_id: str, lab_id: str) -> LabInstance | None:
         sort=[("created_at", -1)],
     )
     return _doc_to_instance(doc) if doc else None
+
+
+def list_expired_active(now: datetime | None = None) -> list[LabInstance]:
+    """Active instances whose expires_at is already in the past."""
+    moment = now or datetime.now(timezone.utc)
+    utc_naive = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    docs = _collection().find(
+        {
+            "status": {"$in": list(ACTIVE_STATUSES)},
+            "$or": [
+                {"expires_at": {"$lte": moment}},
+                {"expires_at": {"$lte": utc_naive}},
+            ],
+        }
+    )
+    due: list[LabInstance] = []
+    for doc in docs:
+        instance = _doc_to_instance(doc)
+        if instance.is_expired(moment):
+            due.append(instance)
+    return due
 
 
 def get_latest_instance(user_id: str, lab_id: str) -> LabInstance | None:

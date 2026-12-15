@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,6 +8,7 @@ from app.config import settings
 from app.db import close as close_db
 from app.db import connect as connect_db
 from app.db import ping as ping_db
+from app.jobs.expire_instances import run_loop as expire_instances_loop
 from app.repositories.labs import seed_labs
 from app.repositories.instances import ensure_indexes as ensure_instance_indexes
 from app.repositories.users import ensure_indexes as ensure_user_indexes
@@ -16,11 +18,20 @@ from app.routers import auth, console, labs, sessions
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     mongo_ok = connect_db()
+    sweeper: asyncio.Task | None = None
     if mongo_ok:
         seed_labs()
         ensure_user_indexes()
         ensure_instance_indexes()
+        if settings.lab_ttl_sweep_seconds > 0:
+            sweeper = asyncio.create_task(
+                expire_instances_loop(), name="lab-ttl-sweeper"
+            )
     yield
+    if sweeper:
+        sweeper.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeper
     close_db()
 
 

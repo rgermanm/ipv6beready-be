@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.config import settings
 from app.models.instance import LabInstance
-from app.models.lab import LabDefinition, LabFormula
+from app.models.lab import ClabConfig, LabDefinition, LabFormula
 from app.models.session import LabSessionStatus
 from app.repositories import instances as instance_repo
 from app.services.clab_inspect import nodes_from_inspect
@@ -140,28 +140,66 @@ class ContainerManager:
 
         return False
 
+    def expire_due_instances(self) -> int:
+        """Destroy containers for due instances and mark them expired. Returns count."""
+        due = instance_repo.list_expired_active()
+        expired = 0
+        for instance in due:
+            try:
+                self._expire_instance(instance)
+                expired += 1
+            except Exception:
+                logger.exception(
+                    "Failed to expire instance %s (%s)",
+                    instance.id,
+                    instance.clab_name,
+                )
+        if expired:
+            logger.info("TTL sweeper expired %s lab instance(s)", expired)
+        return expired
+
     def _expire_instance(self, instance: LabInstance) -> None:
         from app.services.lab_registry import get_lab
 
         lab = get_lab(instance.lab_id)
-        self._destroy_runtime(lab, instance)
+        destroyed = self._destroy_runtime(lab, instance)
+        if not destroyed:
+            logger.warning(
+                "Marked instance %s expired after destroy did not confirm success (%s)",
+                instance.id,
+                instance.clab_name,
+            )
         instance_repo.mark_expired(instance, message="Lab instance expired")
 
-    def _destroy_runtime(self, lab: LabDefinition | None, instance: LabInstance) -> None:
+    def _clab_config(
+        self, lab: LabDefinition | None, instance: LabInstance
+    ) -> ClabConfig | None:
         if lab and lab.formula.provider == "clab" and lab.formula.clab:
+            return lab.formula.clab
+        if instance.path and instance.clab_name:
+            return ClabConfig(
+                lab_name=instance.clab_name,
+                topology_file=instance.topology_file or "",
+                path=instance.path,
+            )
+        return None
+
+    def _destroy_runtime(self, lab: LabDefinition | None, instance: LabInstance) -> bool:
+        clab = self._clab_config(lab, instance)
+        if clab:
             try:
-                clab_manager.destroy(
-                    lab.formula.clab,
+                return clab_manager.destroy(
+                    clab,
                     user_id=sanitize_user_id(instance.user_id),
                     ttl_seconds=instance.ttl_seconds,
                     clab_name=instance.clab_name,
-                    workdir=instance.path or lab.path,
+                    workdir=instance.path or clab.path,
                 )
             except Exception:
                 logger.exception(
                     "Failed to destroy containerlab %s", instance.clab_name
                 )
-            return
+                return False
 
         if (
             instance.session_id
@@ -174,10 +212,14 @@ class ContainerManager:
                 container = client.containers.get(instance.session_id)
                 container.stop(timeout=10)
                 container.remove(force=True)
+                return True
             except Exception:
                 logger.exception(
                     "Failed to stop container for instance %s", instance.id
                 )
+                return False
+
+        return settings.mock_containers
 
     def _provision_mock(self, session: LabSessionStatus, formula: LabFormula) -> None:
         session.status = "running"

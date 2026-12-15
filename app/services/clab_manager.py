@@ -246,9 +246,9 @@ class ClabManager:
         ttl_seconds: int,
         clab_name: str,
         workdir: str,
-    ) -> None:
+    ) -> bool:
         if settings.mock_containers:
-            return
+            return True
 
         client = self._connect()
         try:
@@ -260,15 +260,19 @@ class ClabManager:
                 f"cd {quoted_dir} && {env} containerlab destroy --name {quoted_name} --cleanup 2>&1",
                 f"cd {quoted_dir} && {env} containerlab destroy -t {quoted_topo} --cleanup 2>&1",
             ]
+            last_output = ""
             for destroy_cmd in commands:
                 exit_code, out, err = self._run(client, destroy_cmd, timeout=180)
-                if exit_code == 0:
-                    return
+                last_output = err or out[-1000:]
+                combined = f"{out}\n{err}".lower()
+                if exit_code == 0 or "not found" in combined or "no containers" in combined:
+                    return True
                 logger.warning(
                     "containerlab destroy returned %s: %s",
                     exit_code,
-                    err or out[-1000:],
+                    last_output,
                 )
+            return False
         finally:
             client.close()
 
