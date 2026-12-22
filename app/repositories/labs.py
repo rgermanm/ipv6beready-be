@@ -125,9 +125,15 @@ def _normalize_lab_doc(doc: dict, *, include_body: bool = False) -> dict | None:
     if include_body:
         doc["exercises"] = exercise_list
         if not doc.get("formula"):
+            folder = path.rstrip("/").split("/")[-1] if path else public_id
+            lab_name = folder[4:] if folder.startswith("lab-") else folder
             doc["formula"] = LabFormula(
                 provider="clab",
-                clab=ClabConfig(lab_name=public_id, path=path, topology_file=""),
+                clab=ClabConfig(
+                    lab_name=lab_name or public_id,
+                    path=path,
+                    topology_file="",
+                ),
             ).model_dump()
     return doc
 

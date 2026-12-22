@@ -75,7 +75,13 @@ def stop_lab(
     current_user: User = Depends(get_current_active_user),
 ) -> dict:
     """Destroy the current user's containerlab instance."""
-    if not container_manager.stop_instance(lab_id, current_user.id):
+    try:
+        stopped = container_manager.stop_instance(lab_id, current_user.id)
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=500, detail=str(exc) or "Failed to stop lab"
+        ) from exc
+    if not stopped:
         raise HTTPException(status_code=404, detail="No active lab instance")
 
     return {"message": "Lab terminated"}

@@ -45,7 +45,7 @@ class ClabConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     lab_name: str
-    topology_file: str = "rutas_estaticas.clab.yml"
+    topology_file: str = ""
     # Absolute directory on the lab server that contains the .clab.yml
     path: str
     entry_node: str = "r1"

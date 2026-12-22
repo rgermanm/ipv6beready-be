@@ -51,14 +51,24 @@ class ContainerManager:
         session_id = f"lab-{lab.id}-{uuid.uuid4().hex[:8]}"
         clab_user = sanitize_user_id(user_id)
         workdir = lab.path or (lab.formula.clab.path if lab.formula.clab else "")
+        clab_cfg = lab.formula.clab
         clab_name = (
-            resolve_clab_name(lab.formula.clab.lab_name, clab_user)
-            if lab.formula.clab
-            else session_id
+            resolve_clab_name(clab_cfg.lab_name, clab_user) if clab_cfg else session_id
         )
-        topology_file = (
-            lab.formula.clab.topology_file if lab.formula.clab else ""
-        )
+        topology_file = clab_cfg.topology_file if clab_cfg else ""
+        if clab_cfg and workdir and not settings.mock_containers:
+            identity = clab_manager.resolve_identity(
+                clab_cfg, user_id=clab_user, workdir=workdir
+            )
+            clab_name = identity.clab_name
+            topology_file = identity.topology_file or topology_file
+            clab_cfg = clab_cfg.model_copy(
+                update={
+                    "lab_name": identity.lab_name,
+                    "topology_file": topology_file,
+                    "path": workdir,
+                }
+            )
 
         instance = LabInstance(
             id="",
@@ -93,19 +103,21 @@ class ContainerManager:
         )
 
         try:
-            if lab.formula.provider == "clab" and lab.formula.clab:
+            if lab.formula.provider == "clab" and clab_cfg:
                 if not workdir:
                     raise RuntimeError("Lab path is missing; cannot deploy containerlab")
                 inspect = clab_manager.provision(
                     session,
-                    lab.formula.clab,
+                    clab_cfg,
                     user_id=clab_user,
                     ttl_seconds=ttl_seconds,
                     clab_name=clab_name,
                     workdir=workdir,
                 )
                 instance.inspect = inspect
-                instance.nodes = nodes_from_inspect(inspect, clab_name)
+                instance.clab_name = session.container_id or clab_name
+                instance.topology_file = topology_file
+                instance.nodes = nodes_from_inspect(inspect, instance.clab_name)
             elif settings.mock_containers:
                 self._provision_mock(session, lab.formula)
             else:
@@ -130,15 +142,36 @@ class ContainerManager:
 
         lab = get_lab(lab_id)
         instance = instance_repo.get_active_instance(user_id, lab_id)
-        if not instance and not lab:
+        latest = instance or instance_repo.get_latest_instance(user_id, lab_id)
+        if not latest and not lab:
             return False
 
+        target = latest
+        if target is None and lab:
+            workdir = lab.path or (lab.formula.clab.path if lab.formula.clab else "")
+            target = LabInstance(
+                id="",
+                session_id="",
+                lab_id=lab.id,
+                user_id=user_id,
+                clab_name="",
+                path=workdir,
+                topology_file=(
+                    lab.formula.clab.topology_file if lab.formula.clab else ""
+                ),
+                status="running",
+                ttl_seconds=settings.lab_ttl_seconds,
+                created_at=datetime.now(timezone.utc),
+                expires_at=datetime.now(timezone.utc),
+            )
+
+        destroyed = self._destroy_runtime(lab, target) if target else False
         if instance:
-            self._destroy_runtime(lab, instance)
+            if not destroyed:
+                raise RuntimeError("Failed to destroy lab containers")
             instance_repo.mark_stopped(instance, message="Lab terminated")
             return True
-
-        return False
+        return destroyed
 
     def expire_due_instances(self) -> int:
         """Destroy containers for due instances and mark them expired. Returns count."""
@@ -146,8 +179,8 @@ class ContainerManager:
         expired = 0
         for instance in due:
             try:
-                self._expire_instance(instance)
-                expired += 1
+                if self._expire_instance(instance):
+                    expired += 1
             except Exception:
                 logger.exception(
                     "Failed to expire instance %s (%s)",
@@ -158,27 +191,36 @@ class ContainerManager:
             logger.info("TTL sweeper expired %s lab instance(s)", expired)
         return expired
 
-    def _expire_instance(self, instance: LabInstance) -> None:
+    def _expire_instance(self, instance: LabInstance) -> bool:
         from app.services.lab_registry import get_lab
 
         lab = get_lab(instance.lab_id)
         destroyed = self._destroy_runtime(lab, instance)
         if not destroyed:
             logger.warning(
-                "Marked instance %s expired after destroy did not confirm success (%s)",
+                "Skipped expiry for instance %s because destroy did not confirm success (%s)",
                 instance.id,
                 instance.clab_name,
             )
+            return False
         instance_repo.mark_expired(instance, message="Lab instance expired")
+        return True
 
     def _clab_config(
         self, lab: LabDefinition | None, instance: LabInstance
     ) -> ClabConfig | None:
         if lab and lab.formula.provider == "clab" and lab.formula.clab:
-            return lab.formula.clab
-        if instance.path and instance.clab_name:
+            return lab.formula.clab.model_copy(
+                update={
+                    "path": instance.path or lab.formula.clab.path or lab.path,
+                    "topology_file": instance.topology_file
+                    or lab.formula.clab.topology_file
+                    or "",
+                }
+            )
+        if instance.path:
             return ClabConfig(
-                lab_name=instance.clab_name,
+                lab_name=instance.clab_name or "lab",
                 topology_file=instance.topology_file or "",
                 path=instance.path,
             )
